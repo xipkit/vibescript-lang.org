@@ -1,7 +1,7 @@
 {
-  "revision": "1b406855bfb83cf4c26e45dda3d7604757d0e7f5",
-  "version": "0.100.0",
-  "sha256": "77032d45d616e95303ac9c3e161eb23f14417fa6fe708b2100f853a648e524a3",
-  "bytes": 4646082,
-  "url": "/wasm/playground.77032d45d616e95303ac9c3e161eb23f14417fa6fe708b2100f853a648e524a3.wasm"
+  "revision": "55275263e287910a3819c803552cb5db27b13fee",
+  "version": "0.101.0",
+  "sha256": "a832edd0fe75a6c33d707266b819efa60cfbdfb3fc518f64356e65d0d5b24680",
+  "bytes": 4715506,
+  "url": "/wasm/playground.a832edd0fe75a6c33d707266b819efa60cfbdfb3fc518f64356e65d0d5b24680.wasm"
 }
