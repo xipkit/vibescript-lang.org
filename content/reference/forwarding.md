@@ -47,4 +47,4 @@ account.balance # 15
 
 Each is reported as V0405; `vibes fix` rewrites a `send` or `public_send` whose name is a symbol literal into the direct call. Capability methods that happen to be named `send`, such as `sms.send(...)`, are ordinary calls and are unaffected.
 
-The [reference differences](/reference-source/55275263e287910a3819c803552cb5db27b13fee/docs/forwarding-differences.json) recorded while porting them remain part of the `compatibility` golden corpus.
+The [reference differences](/reference-source/da2f9c54df99e4169785258d8ed7f6189a0efbeb/docs/forwarding-differences.json) recorded while porting them remain part of the `compatibility` golden corpus.

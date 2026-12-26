@@ -176,7 +176,7 @@ required-capture and typed-JSON error decisions are recorded in the
 
 ## Evidence and reproduction
 
-[The JSON Lines dataset](/reference-source/55275263e287910a3819c803552cb5db27b13fee/corpus/glue/evaluation.jsonl) contains every source
+[The JSON Lines dataset](/reference-source/da2f9c54df99e4169785258d8ed7f6189a0efbeb/corpus/glue/evaluation.jsonl) contains every source
 revision, SHA-256 digest, diagnostic (including fixes), command status, failed
 behavioral output, and qualitative assessment. It also records the unchanged
 first-draft replay and all seeded exercises separately. Raw command streams,
@@ -197,7 +197,7 @@ Replay directories must be fresh. Original-draft replay is expected to return
 failure for the three recorded programs; revised replay expects 40 passes.
 Replaying is a reproducibility check, not another authoring trial.
 
-The maintained [glue corpus](/reference-source/55275263e287910a3819c803552cb5db27b13fee/corpus/glue/README.md) runs through `vibes test`
+The maintained [glue corpus](/reference-source/da2f9c54df99e4169785258d8ed7f6189a0efbeb/corpus/glue/README.md) runs through `vibes test`
 in the normal workspace tests. It lives outside `examples/` so adding it does
 not extend the historical CLI golden sweep with unrecorded cases. The existing
 golden corpora and counter files are unchanged. No runtime code was changed,
