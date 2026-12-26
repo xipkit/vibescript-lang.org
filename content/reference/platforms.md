@@ -2,7 +2,23 @@
 
 ## WASI
 
-The library, the `vibes` CLI and the full test suite build and run on `wasm32-wasip1`. [`scripts/check-wasi`](#verification) runs them under Wasmtime; Node's WASI implementation is exercised for comparison. A host must provide preview 1 clocks, randomness and filesystem access.
+Wasmtime runs both the Preview 1 module and the Preview 2 component. Node's WASI runner and the [browser playground](/reference/playground/) use Preview 1. Both formats use the `.wasm` extension, so choose the artifact by its target directory.
+
+| Rust target | CLI release artifact | Tested hosts |
+| --- | --- | --- |
+| `wasm32-wasip1` | `target/wasm32-wasip1/release/vibes.wasm` | Wasmtime 48, Node 26 |
+| `wasm32-wasip2` | `target/wasm32-wasip2/release/vibes.wasm` | Wasmtime 48 |
+
+Build both from the repository root and try each CLI with a compatible host.
+
+```sh
+rustup target add wasm32-wasip1 wasm32-wasip2
+scripts/cargo build --locked --release -p vibes --target wasm32-wasip1 --target wasm32-wasip2
+wasmtime run target/wasm32-wasip2/release/vibes.wasm -e '1 + 2'
+node tests/platforms/wasi/node.mjs target/wasm32-wasip1/release/vibes.wasm -e '1 + 2'
+```
+
+The library and test suite support both targets. Hosts supply clocks, randomness and filesystem access. Preview 2 passes arguments and paths as UTF-8 strings. Preview 1 can preserve arbitrary filename bytes when the host supports them. Embedders building debug binaries with Rust 1.88 need the [Cargo profile setting](/reference-source/da2f9c54df99e4169785258d8ed7f6189a0efbeb/README.md#validation) in their own workspace.
 
 ### Module roots
 
@@ -10,9 +26,15 @@ A WASI host exposes selected directories as preopens; `ModuleConfig::paths` refe
 
 Configured roots retain open directory handles. With a host that implements descriptor-relative filesystem operations, renaming or replacing the original path does not redirect a configured engine. Relative imports stay within the root selected for the importing file, including when separate preopens have overlapping guest paths. Walking an outer root follows that directory's contents; a nested preopen must be configured separately to select its different backing directory. Script paths and symlinks are walked component by component without implicitly following links, using the same source limits, filename checks, permissions and accounting as native file loading. A configured root is resolved like a canonical native path: links are expanded and `..` applied component by component through the host's preopens before the resulting directory is opened, so a link that names a nested preopen's guest path selects that preopen. All filesystem access uses safe standard library and Rustix operations.
 
-Host filesystem behavior still matters. The rename witness confirms that Wasmtime 48 preserves directory identity. Node 26's WASI layer resolves child operations through stored path names, so replacing a configured directory can redirect later reads. Node provides functional comparison coverage, but is unsuitable for confinement when filesystem paths may change. This agrees with [Node's documented WASI security limitations](https://nodejs.org/api/wasi.html#security). Wasmtime also rejects reading absolute symlink targets; the engine reports that error. Supported relative links remain confined to the configured module root. Both hosts run the [filesystem witness](/reference-source/55275263e287910a3819c803552cb5db27b13fee/tests/platforms/wasi/README.md), with their different behavior explicitly asserted.
+Host filesystem behavior still matters. The rename witness confirms that Wasmtime 48 preserves directory identity. Node 26's WASI layer resolves child operations through stored path names, so replacing a configured directory can redirect later reads. Node provides functional comparison coverage, but is unsuitable for confinement when filesystem paths may change. This agrees with [Node's documented WASI security limitations](https://nodejs.org/api/wasi.html#security). Wasmtime also rejects reading absolute symlink targets; the engine reports that error. Supported relative links remain confined to the configured module root. Both hosts run the [filesystem witness](/reference-source/da2f9c54df99e4169785258d8ed7f6189a0efbeb/tests/platforms/wasi/README.md), with their different behavior explicitly asserted.
 
 Memory counters include the target's path workspace. WASI uses wasi-libc's 4,096-byte `PATH_MAX`, the same workspace as native Linux; macOS uses 1,024 bytes. Module-loading memory peaks therefore differ slightly between targets.
+
+### Long paths
+
+Build `vibes.wasm` and the WASI test binaries with **Rust 1.94 or later** for paths of 512 bytes or more relative to a preopen. On Rust 1.88 through 1.93, `std::fs` can fail to find the preopen even when the path exists. With [Rustix handling module root lookups](https://github.com/xipkit/vibescript/pull/1528), the library supports long paths in `ModuleConfig::paths` on Rust 1.88, the [minimum supported version](/reference-source/da2f9c54df99e4169785258d8ed7f6189a0efbeb/README.md#validation).
+
+For example, with `/app` preopened, count only `lib/helper.vibe` in `/app/lib/helper.vibe`. If the relative path exceeds the host's limit for a single filesystem call, preopen a directory closer to the files.
 
 ### The CLI
 
@@ -30,9 +52,9 @@ Inline source runs without the working-directory root when the host exposes no w
 
 WASI local time is UTC unless the host sets `TZ`; named zones use `ZONEINFO` or the bundled IANA database, as described in [timezone sources](/reference/timezones/). Deadlines use the host's monotonic clock.
 
-WASI preview 1 has no threads. Cancellation is still cooperative: a host callback can cancel the running call, but no other thread can. The optional Tokio runner requires OS threads and does not build for WASI; the core and synchronous host capabilities do not require it.
+Both WASI targets are single-threaded. Cancellation is still cooperative: a host callback can cancel the running call, but no other thread can. The optional Tokio runner requires OS threads and does not build for WASI; the core and synchronous host capabilities do not require it.
 
-The target aborts on panic instead of unwinding. A panicking host callback therefore ends the WebAssembly instance rather than returning to the embedder.
+Both targets abort on panic instead of unwinding. A panicking host callback therefore ends the WebAssembly instance rather than returning to the embedder.
 
 ### Stack use
 
@@ -48,9 +70,22 @@ Both default features and `--no-default-features` compile for WASI. The explicit
 
 ### Verification
 
-`scripts/check-wasi` runs Clippy for `wasm32-wasip1` in both feature configurations, the whole test suite under Wasmtime, CLI smoke tests and the filesystem witness. It uses the Rust toolchain and Wasmtime pinned under `.cache/toolchains` when they are present, and otherwise `rustc` with the `wasm32-wasip1` target and `wasmtime` from `PATH`. `--toolchain` and `--wasmtime` select others, and `--node` repeats the suite and witness under Node. It takes several minutes, so it is not part of `scripts/check`.
+[`scripts/check-wasi`](/reference-source/da2f9c54df99e4169785258d8ed7f6189a0efbeb/scripts/check-wasi) defaults to `wasm32-wasip1`. Select the component build with `--target wasm32-wasip2`. The script works offline, so first fetch both sets of locked dependencies.
 
-The runner maps the repository into the guest at its own path, so tests find their fixtures, and passes the host's local zone as `TZ`, so zone-dependent expectations match native runs. Tests whose subject WASI lacks are skipped there, each with its reason: six that need parallel threads, such as cancellation from another thread; two that catch panics; and the CLI tests that run `vibes` as a subprocess. Checks that concurrent calls stay isolated run the same calls one after another. Under Node, one test is skipped because Node's WASI layer drops the sub-second part of file times that the test restores.
+```sh
+scripts/cargo fetch --locked
+scripts/cargo fetch --locked --manifest-path tests/platforms/wasi/Cargo.toml
+scripts/check-wasi --node                  # Preview 1 on Wasmtime and Node
+scripts/check-wasi --target wasm32-wasip2  # Preview 2 on Wasmtime
+```
+
+The full check runs formatting and Clippy on the standalone witness crate, then Clippy on the workspace in both feature configurations. It runs the test suite, CLI checks and [filesystem witness](/reference-source/da2f9c54df99e4169785258d8ed7f6189a0efbeb/tests/platforms/wasi/README.md) under Wasmtime. On Preview 1, `--node` repeats the runtime checks under Node.
+
+Add `--smoke` for just the three debug binaries. CI uses this mode on Rust 1.88.0 to verify inline evaluation without preopens, nested in-place rewrites, overlapping preopens and a host callback that re-enters the VM. The pinned compiler runs the full checks on both targets.
+
+The script prefers the Rust toolchain and Wasmtime pinned under `.cache/toolchains` when present. Otherwise it uses `rustc` with the selected target and `wasmtime` from `PATH`. Override them with `--toolchain` and `--wasmtime`. The script takes several minutes, so it runs separately from `scripts/check`.
+
+The runner maps the repository into the guest at its own path, so tests find their fixtures, and passes the host's local zone as `TZ`, so zone-dependent expectations match native runs. WASI skips tests that need parallel threads, panic unwinding or the ability to launch `vibes` as a subprocess. Checks that concurrent calls stay isolated run the same calls one after another. Node skips two additional CLI tests. One creates a symlink with a target starting with `../../`, which Node refuses. The other depends on a directory handle retaining its identity after a rename. Wasmtime runs both.
 
 ## Other platforms
 

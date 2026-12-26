@@ -4,7 +4,7 @@ The Rust implementation is the reference. These files record what it observably 
 
 ```sh
 python3 scripts/golden.py                          # build, then check every corpus
-python3 scripts/golden.py --corpus replay,cli      # check some corpora; --list names them
+python3 scripts/golden.py --corpus replay,cli      # check some corpora
 python3 scripts/golden.py --record --corpus parse  # accept a deliberate change
 ```
 
@@ -12,16 +12,20 @@ It builds `examples/golden.rs`, the engine harness, and the `vibes` binary with 
 
 To check or re-record only affected cases, pass `--cases FILE`, where the JSON file maps corpus names to lists of exact case ids, for example `{"conformance": ["case_id"]}`. Use it with `--record --corpus conformance` to preserve every unselected observation and counter. Selected recordings still run twice, validate independent fixture expectations, and preserve the contents of unselected LSP replies when their shared table is renumbered.
 
-| Corpus | Cases | Sources |
-| --- | ---: | --- |
-| `conformance` | 1,326 | generated cases in `scripts/fixtures.py` and the host-binding, required-file, capability, block and signature generators; the site and upstream programs; the benchmark cases |
-| `language` | 106,389 | `tests/language.json` |
-| `rejections` | 33,125 | runtime errors in `tests/language-errors.json` and compile errors in `tests/syntax-errors.json`, and the static rejections among them that carry a `static_error` |
-| `compatibility` | 219 | the selected differences from Go: `docs/compatibility-cases.json`, the generators' policy cases and the sources in `docs/*-differences.json` and `docs/computed-call-gaps.json` |
-| `replay` | 56,827 | the calls and compiles Go v0.70.0's test suite made, in `replay/` |
-| `parse` | 35,965 | the site and upstream programs with a token deleted, duplicated or inserted, or cut after a line, as `scripts/mutations.py` makes them; parsed only |
-| `cli` | 2,867 | `vibes` help and flag errors, the bundled language guide, `run`, `analyze` and `fmt` on each program in `tests/site`, `tests/upstream` and `examples`, `fmt` on generated whitespace files and whole trees, and `test` on a small suite |
-| `lsp` | 216 sessions, 291,062 messages | `vibes lsp` over `tests/site`, `tests/upstream/examples` and `tests/lsp`, in the sessions of `scripts/lsp_sessions.py`, plus its malformed-message session |
+## Case counts and sources
+
+Run `python3 scripts/golden.py --counts` to see the current case count for each corpus alongside its sources. The runner reads the case definitions without building or running the harness or `vibes`. To compare totals with a partial run, pass the same `--corpus` and `--cases` filters. Use `--list` for names and sources alone.
+
+| Corpus | Sources |
+| --- | --- |
+| `conformance` | Generated cases in `scripts/fixtures.py` and the host-binding, required-file, capability, block and signature generators, site and upstream programs, and benchmark cases |
+| `language` | `tests/language.json` |
+| `rejections` | Runtime errors in `tests/language-errors.json` and compile errors in `tests/syntax-errors.json`, including static rejections marked with `static_error` |
+| `compatibility` | Selected differences from Go in `docs/compatibility-cases.json`, the generators' policy cases, `docs/*-differences.json` and `docs/computed-call-gaps.json` |
+| `replay` | Calls and compiles recorded from Go v0.70.0's test suite in `replay/` |
+| `parse` | Parse-only cases from `scripts/mutations.py`, which deletes, duplicates or inserts a token in a site or upstream program, or cuts it after a line |
+| `cli` | `vibes` help and flag errors, the bundled language guide, `run`, `analyze` and `fmt` on each program in `tests/site`, `tests/upstream` and `examples`, `fmt` on generated whitespace files and whole trees, and `test` on a small suite |
+| `lsp` | One case per `vibes lsp` session from `scripts/lsp_sessions.py` over `tests/site`, `tests/upstream/examples` and `tests/lsp`, plus the malformed-message session |
 
 ## Format
 
@@ -184,6 +188,106 @@ The [differential tests](../../docs/checker-diff.md), extended to hosts, nested 
 
 ## Counter log
 
+- Store 15–22 byte strings and symbols in one allocation (VIBE-325).
+  Against `8533ce55`, 20,500 stable cases use fewer peak bytes and 9,935
+  retain fewer bytes. The first vector growth after a compact append raises
+  four peaks by 8 or 384 bytes. Applied the 23,193 measured counter deltas
+  only (87 conformance, 22,669 language, 437 replay), preserving existing
+  offsets. All steps, stable observations and quota outcomes are unchanged.
+
+- Reserve one output slot per input for `map` and `map_with_index` (VIBE-326).
+  Against `16bf9c8b`, 4,133 cases retain fewer bytes and none retain more.
+  Peaks fall in 4,288 cases and rise by 16 to 64 bytes in 79 because the
+  reservation now overlaps the first block call. Applied only the 4,430
+  measured deltas (47 conformance, 4,138 language, one compatibility and
+  244 replay). Steps, observations and existing counter offsets are unchanged.
+- Cache heap string rune counts and skip known ASCII prefixes (VIBE-293).
+  Against `4ffe80f0`, 421 cases charge fewer steps; 205 charge one to
+  three more to locate the end of a bounded non-ASCII reverse search.
+  Applied only the 626 step deltas (34 conformance, 475 language, 117
+  replay). No peak or retained byte counters, observations or pre-existing
+  offsets were changed.
+- Skip object mapping, marking, export checks and snapshot walks when the
+  container summary proves the work unnecessary. Against `4746ff56`, 365
+  stable cases charge fewer steps and 211 use fewer peak bytes. Neither
+  counter increases and retained bytes are unchanged. Applied the 369
+  measured deltas only (195 conformance, 136 language, 14 compatibility,
+  24 replay), preserving existing offsets and observations. Replay cases
+  `call222` and `call225` reach the same 40,000-step limit later in the script.
+- Mutate uniquely-owned arrays in place in `Array#fill` and `Array#insert`
+  (delegating end-inserts to `push_capacity` and reusing front slack on
+  prepend) and add a `head: usize` offset to `Heap<Value>` (`size_of` 64 → 72
+  bytes, header reservation 80 → 88 bytes on 64-bit targets) for amortized
+  O(1) `Array#shift`. Compared with `92813e09`, updated 88,881 stable counter
+  records (`717` conformance, `80,043` language, `68` compatibility, `8,053`
+  replay): 342 cases charge fewer steps (`126` conformance, `28` language,
+  `28` compatibility, `160` replay), zero cases charge more steps, and the
+  remaining 88,539 reflect only the +8-byte array header reservation. Applied
+  only these measured deltas, preserving all observations, varying cases, and
+  pre-existing offsets; among tight-quota `replay` cases, one former memory
+  error now succeeds, three former successes hit the memory limit, and three
+  memory errors move to another point.
+- Reuse the left buffer in place for compound `+=` on index, member, instance,
+  namespace, global, and required-file targets, for `String#concat`, and for
+  leading self-interpolation (`s = "#{s}..."`). Paired against `dbd42de4`,
+  427 stable cases charge fewer steps (31 compatibility, 134 conformance, 220
+  language, 42 replay). Peak bytes drop in six cases and rise by 112 bytes in
+  replay case `call14476`, with retained bytes unchanged. Applied only those
+  427 measured deltas; `call14478` keeps its original record while tripping the
+  65,536-byte memory quota on the same source line (`5:12` instead of `5:22`).
+- Reuse compiled search plans, skip impossible ASCII starts and build scan
+  and substitution results in one pass when quotas allow. Against `45e15a89`,
+  17,104 cases take fewer steps and 3,928 take more. Peak bytes fall in
+  6,164 cases and rise in 6,314. Retained bytes fall in 18 and rise in eight.
+  Applied the measured deltas to eight conformance, 18,192 language, four
+  compatibility and 3,346 replay counters. Stable results agree and 24 replay
+  calls now fit their step quotas. Kept all recorded observations.
+- Collect regex alternatives before indexing distinct branches and merging
+  character classes. Compared with `fc9f0a33`, 302 cases use fewer steps and
+  283 use up to 32 more for short lists. A smaller group record lowers peak
+  bytes in 10,566 cases. Temporary branch storage raises five peaks by at
+  most 48 bytes. Re-recorded 10,351 language, 712 replay and one compatibility
+  counter. Stable results, quota outcomes and retained bytes are unchanged.
+- Load named timezones once per process outside any call's quotas, as the
+  local zone is, and share the parsed data. Compared with `09af899d`, 299
+  language and 9 replay cases that name a zone charge about 620 fewer steps
+  (one zone load) and peak 32 bytes lower. Applied those deltas only.
+  Results, quota outcomes and retained bytes are unchanged.
+- Clamp container growth halfway to remaining memory headroom, shrink arrays
+  and hashes only below one quarter of capacity, and track `at_max` depth
+  counts in `keep_array_range`. Compared with `fc9f0a33`, 78 stable cases
+  charge fewer steps (three conformance, two language, 73 replay, with 72
+  replay cases also lowering peak bytes) and one replay case (`call40495`)
+  takes one extra step and 64 peak bytes while keeping retained bytes
+  unchanged. Applied only these 79 measured deltas; stable results, retained
+  bytes and quota outcomes are unchanged.
+- Repair the index after a single hash deletion and skip redundant scans
+  for the deepest remaining value. Four language and 27 replay cases use
+  fewer steps than `1dfca42f`. The paired comparison found no changes to
+  stable results, memory counters or quota outcomes.
+- Share the scan of the match prefix and compute offsets directly within
+  an ASCII span. Compared with `1dfca42f`, replay case `call1227` uses
+  1,024 fewer steps. Its result, peak and retained bytes are unchanged.
+- Reuse uniquely owned nested containers and avoid looking up a present
+  hash element twice during address selection. Paired with `59185d86`,
+  88 stable cases charge fewer steps. Applied those deltas only. Stable
+  results, quota outcomes, peak and retained bytes are unchanged.
+- Track spare capacity where arrays grow, including ordinary pushes and
+  loops with a non-array final expression. Compared with `1aa89b00`, 880
+  stable cases retain fewer bytes. Four also have a higher cleanup peak.
+  Applied only these measured deltas. Steps, stable results and quota
+  outcomes are unchanged.
+- Fuse addition and assignment for locals with proven annotations. Compared
+  with `1098941d`, 122 calls charge fewer steps for instructions and copies.
+  The revised growth policy lowers peak bytes in 65 cases and raises them
+  in eight. Trimming reused arrays on escape lowers retained bytes in seven.
+  Applied the 127 stable counter deltas. No results or quota outcomes changed.
+- Discard unobserved loop body values and grow unique arrays geometrically.
+  Paired against `423c50f7`, 57 calls charge fewer steps for copies and 17
+  retain fewer bytes. Peak bytes fall for 31 calls and rise for five because
+  the capacity reserved at each append changed. Applied only the 61 measured
+  counter deltas, preserving pre-existing offsets. Stable results and quota
+  outcomes are unchanged.
 - Compact array and hash headers (2026-12-03, `VIBE-216`). With Arc counters,
   the 64-bit array header falls from 104 to 80 bytes and the hash from 120 to
   88 bytes. Each container holds one charge for its header and backing storage.
@@ -667,3 +771,16 @@ success exceeds its memory limit, and 1,654 memory failures move to another
 point. No compile outcomes change. These remain accounting drift against the
 preserved observations. The [string storage report](../../benchmarks/string-storage.md)
 includes measured allocation savings, timing tradeoffs, and the full audit.
+
+## Direct builtin calls, 2026-12-22
+
+VIBE-323 keeps positional arguments on the value stack for calls the
+compiler can bind directly. Removing temporary argument lists lowers peak
+memory in 11,411 stable cases. Paired runs of all 233,906 engine and parser
+cases preserved every stable result, error and step count.
+
+Recorded only the peak reductions for 11,367 existing counters across
+9 conformance, 7,532 language, 1 compatibility and 3,825 replay cases.
+The recorded values retain all pre-existing offsets. The 44 replay cases
+without recorded counters remain unrecorded. All four varying replay
+observations keep their previous records.

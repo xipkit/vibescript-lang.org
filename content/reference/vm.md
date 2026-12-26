@@ -1,6 +1,6 @@
 {"title": "The typed VM", "type": "reference", "description": "The typed VM for the Rust implementation of Vibescript.", "source": "docs/vm.md", "guide": false}
 
-Static types are always on (ADR-007), so the compiler knows the type of every value, and the VM uses that knowledge: it skips runtime checks the checker has proven, binds builtin members and script methods to receivers whose type is known, runs blocks without allocating, and shares the keys of records. Behavior is unchanged in every case: the golden corpora record the same observations before and after. Step counts drop only where the VM no longer executes an instruction or a check, and each such change re-recorded the counters (see [the counter log](/reference-source/55275263e287910a3819c803552cb5db27b13fee/tests/golden/README.md#counter-log)).
+Static types are always on (ADR-007), so the compiler knows the type of every value, and the VM uses that knowledge: it skips runtime checks the checker has proven, binds builtin members and script methods to receivers whose type is known, runs blocks without allocating, and shares the keys of records. Behavior is unchanged in every case: the golden corpora record the same observations before and after. Step counts drop only where the VM no longer executes an instruction or a check, and each such change re-recorded the counters (see [the counter log](/reference-source/da2f9c54df99e4169785258d8ed7f6189a0efbeb/tests/golden/README.md#counter-log)).
 
 This page describes the design. The implementation is in `src/bytecode.rs`, `src/vm.rs`, `src/vm/simple.rs`, `src/members/direct.rs`, `src/records.rs` and `src/value/import.rs`, with the checker's side in `src/typing.rs` (`Facts`) and `src/typing/construction.rs`.
 
@@ -105,29 +105,121 @@ Dynamic string patterns keep their existing compilation path. They would need a
 separate bounded cache with operation-specific errors and capacity charges;
 literal caching introduces no global pattern cache.
 
+## Match context and character offsets
+
+A match stays a protected seven-field object. Its `pre_match` and
+`post_match` strings can refer to the input allocation directly. The
+existing string handle has six spare bytes for two absolute 24-bit byte
+offsets. A view of a view still points directly to the original buffer.
+The all-zero bounds mean the full allocation. Values stay 16 bytes.
+
+Sharing requires a window of at least 4 KiB and an input capacity at most
+twice its length plus 14 bytes (a short delimiter). Smaller windows and
+unrepresentable ranges use the normal copy path. A call pays for the
+backing allocation while any view is live. Returning just one side can
+therefore retain more than a detached copy. Passing that view to another
+execution copies only its visible bytes. Appending to a view also copies.
+
+Each match counts the characters in a long prefix before the match once. Counting
+the rest of the span through the end of the match also proves whether one
+byte equals one character throughout that span. If so, every capture offset
+is a subtraction and addition. Other inputs use the existing rune counter
+for each offset from the shared boundary. Captures and the whole-match
+string keep their existing copy rules.
+
+## Deleting an ordered hash entry
+
+The ordered buffer keeps its public order. Each bounded rotation shifts a
+run of entries left and moves the deleted entry toward the end. The VM
+still charges a step for each entry moved.
+
+When the existing index is private and already the right size, a single
+pass renumbers the surviving positions and finds the empty bucket. Only
+the following collision cluster needs key hashes. An entry moves into
+the gap when that bucket lies on the path from its home to its current
+slot, including when the path wraps around the end of the table. The first
+empty bucket ends the repair. A shared or resized table takes the normal
+rebuild path. The ordered entries and buckets still require linear work.
+
+## Nested writes
+
+A pending write keeps each parent and its selected key until the arguments
+finish evaluating. For `groups[key] << item`, both the hash entry and the
+receiver point at the array. Keeping both live through the update forces a
+copy on every append.
+
+When the receiver contains more than one unit of copy work (64 bytes), the
+VM can release the redundant references from the root down. It stops at the
+first shared parent. A pending write to the same root, a type guard or a
+recovery handler keeps the original path intact. Smaller receivers keep the
+exact-sized copy to avoid retaining spare slots.
+
+Each detached slot temporarily holds nil. The owning parent stays private
+and keeps its original depth. As the VM puts the path back together from
+the leaf up, it uses the child's previous depth to update the parent's
+maximum depth and the count of children at that maximum.
+
+## In-place compound addition and string concatenation
+
+Compound `+=` extends the existing in-place path beyond untyped non-file
+locals to index/member addresses (`AddressAdd`), instance and namespace
+bindings (`InstanceAdd`, `NamespaceAdd`), host globals (`GlobalAdd`), and
+required-file or host root bindings. Each target borrows the destination slot
+after evaluating the right-hand side and leaves the previous value intact if
+addition, runtime type validation, or depth enforcement fails. `String#concat`
+reuses a uniquely owned receiver buffer directly (and `ConcatStore` moves a
+local, global, or file-local receiver into the slot before appending), while
+leading self-interpolation (`s = "#{s}..."`) appends onto the existing buffer
+via `TextPrefix` and `TextStore` when aliasing and guards allow it.
+
 ## Array loop tails
 
-When a loop result is discarded, or a loop expression returns its iterable,
-its last body result cannot be observed. A tail append can consume that previous
-result when it aliases the array being updated. Other aliases, including saved
-snapshots and recovery state, keep their normal copy-on-write behavior.
-The append retains the exact-capacity growth the copy used, so returned arrays
-do not acquire spare capacity. Only the removed element-copy work and array
-header allocation disappear; the append and loop instructions keep their charges.
-Loops whose last result is returned keep that result and the original update.
+For a loop whose result is discarded or whose expression returns its
+iterable, the VM drops each body result immediately. Keeping the previous
+result in the loop state made an array appear shared on the next iteration.
+A loop ending in `out.push(i)` copied all previous elements on every push.
+A loop that returns the last body value still keeps it. Saved snapshots,
+recovery state and other live references still force copy-on-write.
+
+Unique arrays grow geometrically. For a final `out << item` in a discarded
+`for` loop, growth stops at the required length plus one slot per remaining
+iteration. If doubling exceeds the remaining memory budget, growth steps
+halfway from the required length to the available headroom (falling back to
+exact capacity once headroom reaches the required length), avoiding +1-slot
+reallocation collapse without consuming the entire remaining quota. If a later
+larger append does not fit alongside existing speculative slack, the buffer
+reclaims its own slack to exact length before reserving. Uniquely
+owned arrays and hashes shrink only once their length drops below one quarter
+of capacity, avoiding grow/shrink thrashing on alternating pushes and pops;
+arrays that drop below half capacity without shrinking also enable the
+completion cleanup walk. Skips and early exits can leave spare slots.
+Whenever an append reserves spare slots, it enables the same cleanup walk
+as for strings. The walk trims uniquely owned arrays when the temporary
+reservation fits, including arrays nested in a returned value.
+
+Uniquely owned array mutators also avoid full copies and O(N) left shifts:
+`Array#fill` mutates in place over only `start..end` and updates `depth` and
+`at_max` incrementally; `Array#insert` delegates end-inserts to the geometric
+push path, reuses front slack when prepending, and shifts in place when spare
+capacity is available; and `Heap<Value>` carries a `head: usize` offset (72
+bytes on 64-bit targets, 88-byte header reservation) so `Array#shift` drops
+removed elements immediately and advances `head` in O(1), compacting in place
+only when appends exhaust tail capacity or during completion cleanup.
 
 ## Copy-on-write string appends
 
 String concatenation (`+` and `AddStore`) reuses its left operand's buffer in
 place when it is a uniquely-owned, unshared runtime string charged to the
 current call (`Arc::get_mut` succeeds, `shared` is uninitialized, and the
-call owns its charge). Unlike array loop tails, which use exact-capacity
-reallocation (`push_exact`), in-place string append uses amortized doubling
+call owns its charge). In-place string append uses amortized doubling
 (`new_len.max(old_cap * 2)`) so repeated `s += ...` loops avoid O(N²)
 reallocation volume while one-shot concatenations continue to allocate exact
-capacity. Growth clamps to exact `new_len` whenever doubling would exceed the
-call's remaining memory headroom, so a program that fits under exact growth
-does not fail under amortized growth.
+capacity. Whenever doubling would exceed the call's remaining memory headroom,
+growth steps halfway from `new_len` to the available headroom (falling back to
+exact `new_len` at the quota edge), avoiding +1-byte reallocation collapse
+while still failing at the same memory boundary as exact growth. If a later
+larger append does not fit alongside existing speculative slack, the buffer
+reclaims its own slack before reserving.
 
 Calls that grow a string past exact capacity record a flag on `CallContext` and
 shrink uniquely-owned over-provisioned strings back to exact capacity on call
@@ -140,6 +232,11 @@ retained capacity at its grown size.
 
 ## Typed arithmetic
 
+A typed local can use `AddStore` when its type is proven. For example,
+`out += [n]` and `out = out + [n]` can extend the current array in place
+if nothing else needs the previous value. When the type still needs a runtime
+check or conversion, the VM checks the sum before publishing it to the local.
+
 The checker records when both operands have the same numeric type. Binary operations and fused addition stores carry that proof and skip the dynamic operator-overload probe. Unions and unchecked expressions retain the probe. The arithmetic implementation stays shared: compact integers and floats run inline, while big integers, overflow promotion and other operands use the general operator. Storage tags still matter because an `int` can use either compact or big storage. Scalar three-way comparisons retain their comparison charge and use the existing float total order, including NaN and signed zero.
 
 The simple loop consumes a boolean comparison directly in a following conditional branch or loop test, including the duplicate/branch/pop sequence used by short-circuit expressions. That sequence needs no temporary stack growth: the comparison already removed two operands. Each original instruction still charges separately, preserving its location, quota boundary and checkpoint cadence. Plain block arguments also bind straight to their shadowed slots when the prologue has no intervening check or destructuring. `Op` remains 16 bytes.
@@ -150,7 +247,7 @@ Addressed updates use one `Extended` opcode and a separate payload table. A smal
 
 When importing an array, the value layer charges each run of plain scalars before copying it into reserved space. A single unsafe block performs the bulk copy after checking that the values have no owning payloads and the destination has room.
 
-Machine-code placement can still affect timing. [Round 6](/reference-source/55275263e287910a3819c803552cb5db27b13fee/benchmarks/vm-round-6.md) measures native code size and stack reservation on both architectures, and adds and removes an unused outlined opcode as an M4 layout control. Future changes still need paired measurements; source-level separation alone is not a performance guarantee.
+Machine-code placement can still affect timing. [Round 6](/reference-source/da2f9c54df99e4169785258d8ed7f6189a0efbeb/benchmarks/vm-round-6.md) measures native code size and stack reservation on both architectures, and adds and removes an unused outlined opcode as an M4 layout control. Future changes still need paired measurements; source-level separation alone is not a performance guarantee.
 
 ## Accounting
 
@@ -164,5 +261,6 @@ Steps and tracked bytes stay exact and deterministic, and the portable and SIMD 
 - Declared instance fields skip name searches and per-instance key copies. Slot links preserve first-write order and distinguish absent fields from assigned nil.
 - Literal record reads remove the key-push instruction and its import work, with no change to lookup order or dynamic-boundary checks.
 - Distinct-key hash literals below 16 entries remove duplicate-key scans while retaining per-entry charges, depth checks and exact buffer/header reservations.
+- In-place compound `+=` (index/member, ivar/cvar, global, and file targets), `String#concat`, and leading self-interpolation drop redundant buffer copies and temporary-value steps while retaining growth/capacity charges.
 
 The golden README's counter log records each re-recording.
